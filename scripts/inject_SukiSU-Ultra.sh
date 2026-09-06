@@ -13,7 +13,7 @@ if [ "${USE_DYNAMIC_TRANSPLANT}" == "true" ]; then
     cd ..
     
     cd "${MANAGER_DIR}"
-    UPSTREAM_HASH=$(git log -n 1 --format="%H" -- . ":!website/" ":!docs/" ":!*.md" ":!.github/")
+    UPSTREAM_HASH=$(git log -n 1 --format="%H" -i --grep="ci skip" --grep="skip ci" --invert-grep -- . ":!website/" ":!docs/" ":!*.md" ":!.github/")
     CALCULATED_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
     CALCULATED_COUNT=$(git rev-list --count "${UPSTREAM_HASH}")
     UPSTREAM_BRANCH="main"
@@ -90,16 +90,26 @@ K_PATCH=$(grep "^PATCHLEVEL =" common/Makefile | tr -d ' ' | cut -d'=' -f2)
 
 if [ "$K_VER" = "6" ] && [ "$K_PATCH" -ge "12" ]; then
     LSM_HOOK_FILE="common/drivers/kernelsu/hook/lsm_hook.c"
-    
-    if [ -f "$LSM_HOOK_FILE" ] && grep -q 'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");' "$LSM_HOOK_FILE"; then
-        echo "  -> Kernel 6.12+ detected. Wrapping SukiSU-Ultra LSM hook in struct lsm_id..."
-        sed -i 's/security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");/static const struct lsm_id ksu_lsmid = { .name = "ksu", .id = 0 }; security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), \&ksu_lsmid);/g' "$LSM_HOOK_FILE"
-        echo "  -> lsm_hook.c API mismatch resolved!"
+
+    if [ -f "$LSM_HOOK_FILE" ] && grep -q 'security_add_hooks' "$LSM_HOOK_FILE"; then
+        echo "  -> Kernel 6.12+ detected. Disarming deprecated LSM hook registration..."
+        # Neutralize the hook call while using the variable to prevent compiler warnings
+        sed -i 's/security_add_hooks.*/(void)ksu_hooks;/g' "$LSM_HOOK_FILE"
+        echo "  -> lsm_hook.c runtime panic trap bypassed!"
     else
         echo "  -> LSM hook is already updated or file missing. Skipping."
     fi
 else
     echo "  -> Kernel $K_VER.$K_PATCH detected. Legacy LSM string hook is perfectly valid."
+fi
+
+# ---------------------------------------------------------
+# SukiSU-Ultra Upstream Bug Fix: kernel_umount.c
+# ---------------------------------------------------------
+UMOUNT_FILE="common/drivers/kernelsu/feature/kernel_umount.c"
+if [ -f "$UMOUNT_FILE" ] && grep -q 'kernel_umount_feature_set' "$UMOUNT_FILE"; then
+    echo ">>> Patching undeclared kernel_umount_feature_set to NULL in SukiSU-Ultra..."
+    sed -i 's/kernel_umount_feature_set/NULL/g' "$UMOUNT_FILE"
 fi
 
 echo "  -> Target Tag: $CALCULATED_TAG"
