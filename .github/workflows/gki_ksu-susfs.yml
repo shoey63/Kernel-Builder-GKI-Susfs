@@ -515,24 +515,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Extract kpimg from CNB raw manager-ci APK (GitHub fallback) and build kptools
-          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          CNB_MANIFEST_URL="https://cnb.cool/sukisu-nova/Release/-/git/raw/manager-ci/manifest.json"
+          # Extract kpimg from Codeberg manager-ci APK (GitHub fallback) and build kptools
+          UA="Custom-GKI-CI/1.0"
+          CODEBERG_API_URL="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
 
-          echo ">>> Fetching SukiSU-Nova APK to extract kpimg (CNB raw primary, GitHub fallback)..."
-          APK_URL=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 25 "$CNB_MANIFEST_URL" 2>/dev/null \
+          echo ">>> Fetching SukiSU-Nova APK to extract kpimg (Codeberg primary, GitHub fallback)..."
+          APK_URL=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 25 "$CODEBERG_API_URL" 2>/dev/null \
             | jq -r '[.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)] | (map(select(.name | test("arm64-v8a"))) + .) | .[0].browser_download_url // empty' 2>/dev/null || true)
 
           KPIMG_OK="false"
           if [ -n "$APK_URL" ]; then
-              echo "  -> Trying CNB raw APK: $APK_URL"
+              echo "  -> Trying Codeberg APK: $APK_URL"
               if curl -sSL -A "$UA" --retry 3 --connect-timeout 10 --max-time 120 -o manager.apk "$APK_URL" \
                  && [ -s manager.apk ] \
                  && unzip -jo manager.apk "assets/kpm/kpimg"; then
                   KPIMG_OK="true"
-                  echo "  -> Extracted kpimg from CNB raw APK."
+                  echo "  -> Extracted kpimg from Codeberg APK."
               else
-                  echo "  [!] CNB raw APK download or kpimg extraction failed; falling back to GitHub..."
+                  echo "  [!] Codeberg APK download or kpimg extraction failed; falling back to GitHub..."
                   rm -f manager.apk kpimg
               fi
           fi
@@ -550,7 +550,7 @@ jobs:
               fi
 
               if [ -z "$APK_URL" ] || [ "$APK_URL" = "null" ]; then
-                  echo "[-] FATAL: Could not resolve SukiSU-Nova APK download URL from CNB or GitHub."
+                  echo "[-] FATAL: Could not resolve SukiSU-Nova APK download URL from Codeberg or GitHub."
                   exit 1
               fi
 

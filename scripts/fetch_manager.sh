@@ -13,25 +13,25 @@ REPO="${UPSTREAM_REPO}"
 echo ">>> Searching $REPO for a Release Manager..."
 
 # ==========================================
-# 0. SUKISU-NOVA FETCH (CNB PRIMARY -> FORGEJO -> GITHUB FALLBACK)
+# 0. SUKISU-NOVA FETCH (CODEBERG PRIMARY -> FORGEJO -> GITHUB FALLBACK)
 # ==========================================
 if [ "$VARIANT" == "SukiSU-Nova" ]; then
     mkdir -p manager_apk
-    echo ">>> SukiSU-Nova detected: Querying CNB raw manifest (manager-ci) for arm64-v8a APK..."
+    echo ">>> SukiSU-Nova detected: Querying Codeberg release API (manager-ci) for arm64-v8a APK..."
 
-    UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    CNB_RAW_BASE="https://cnb.cool/sukisu-nova/Release/-/git/raw/manager-ci"
-    CNB_MANIFEST_URL="${CNB_RAW_BASE}/manifest.json"
+    UA="Custom-GKI-CI/1.0"
+    CODEBERG_API_URL="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
+    CODEBERG_DL_BASE="https://codeberg.org/zako_nya/SukiSU/releases/download/manager-ci"
     FORGEJO_JSON=""
 
-    # Retry once in case a rolling snapshot force-push is mid-flight
+    # Retry once in case rolling asset replacement is mid-flight
     for attempt in 1 2; do
-        CNB_RESP=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 30 \
-          -w "\nHTTP_CODE:%{http_code}" "$CNB_MANIFEST_URL" 2>&1 || true)
-        CNB_CODE=$(echo "$CNB_RESP" | tail -n 1 | sed 's/^HTTP_CODE://')
-        CNB_BODY=$(echo "$CNB_RESP" | sed '$d')
+        CB_RESP=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 30 \
+          -w "\nHTTP_CODE:%{http_code}" "$CODEBERG_API_URL" 2>&1 || true)
+        CB_CODE=$(echo "$CB_RESP" | tail -n 1 | sed 's/^HTTP_CODE://')
+        CB_BODY=$(echo "$CB_RESP" | sed '$d')
 
-        CNB_ENTRY=$(echo "$CNB_BODY" | jq -r '
+        CB_ENTRY=$(echo "$CB_BODY" | jq -r '
           [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
           | (map(select(.name | test("arm64-v8a"))) + .)
           | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
@@ -39,11 +39,11 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
 
         APK_NAME=""
         APK_URL=""
-        if [ -n "$CNB_ENTRY" ]; then
-            APK_NAME=$(echo "$CNB_ENTRY" | cut -d'|' -f1)
-            APK_URL=$(echo "$CNB_ENTRY" | cut -d'|' -f2)
+        if [ -n "$CB_ENTRY" ]; then
+            APK_NAME=$(echo "$CB_ENTRY" | cut -d'|' -f1)
+            APK_URL=$(echo "$CB_ENTRY" | cut -d'|' -f2)
         else
-            echo "  [!] [Attempt ${attempt}/2] CNB raw manifest empty/invalid (HTTP ${CNB_CODE}). Snippet: $(echo "$CNB_BODY" | tr -d '\r\n' | head -c 120)"
+            echo "  [!] [Attempt ${attempt}/2] Codeberg release metadata empty/invalid (HTTP ${CB_CODE}). Snippet: $(echo "$CB_BODY" | tr -d '\r\n' | head -c 120)"
             if [ -z "$FORGEJO_JSON" ]; then
                 FORGEJO_JSON=$(curl -sL --retry 3 --connect-timeout 10 --max-time 30 \
                   "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
@@ -54,22 +54,22 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
             FJ_TAG="${FJ_TAG:-3.0.0}"
 
             if [ -n "$FJ_CODE" ]; then
-                echo "  -> Trying direct CNB raw URL using Forgejo title ('${FJ_TITLE}' -> v${FJ_TAG}_${FJ_CODE})..."
+                echo "  -> Trying direct Codeberg URL using Forgejo title ('${FJ_TITLE}' -> v${FJ_TAG}_${FJ_CODE})..."
                 APK_NAME="SukiSU_Nova_v${FJ_TAG}_${FJ_CODE}-arm64-v8a-release.apk"
-                APK_URL="${CNB_RAW_BASE}/apks/${APK_NAME}"
+                APK_URL="${CODEBERG_DL_BASE}/${APK_NAME}"
             fi
         fi
 
         if [ -n "$APK_URL" ]; then
-            echo "  -> [Attempt ${attempt}/2] Fetching CNB raw APK: $APK_NAME"
-            CNB_DL_CODE=$(curl -sSL -A "$UA" --retry 3 --connect-timeout 10 --max-time 120 \
+            echo "  -> [Attempt ${attempt}/2] Fetching Codeberg APK: $APK_NAME"
+            CB_DL_CODE=$(curl -sSL -A "$UA" --retry 3 --connect-timeout 10 --max-time 120 \
               -w "%{http_code}" -o "manager_apk/${APK_NAME}" "$APK_URL" 2>/dev/null || echo "000")
-            if [ "$CNB_DL_CODE" = "200" ] && [ -s "manager_apk/${APK_NAME}" ] && unzip -tq "manager_apk/${APK_NAME}" >/dev/null 2>&1; then
-                echo ">>> Manager successfully staged from CNB raw!"
+            if [ "$CB_DL_CODE" = "200" ] && [ -s "manager_apk/${APK_NAME}" ] && unzip -tq "manager_apk/${APK_NAME}" >/dev/null 2>&1; then
+                echo ">>> Manager successfully staged from Codeberg!"
                 ls -1 manager_apk/
                 exit 0
             fi
-            echo "  [!] CNB APK download failed or invalid archive (HTTP ${CNB_DL_CODE})."
+            echo "  [!] Codeberg APK download failed or invalid archive (HTTP ${CB_DL_CODE})."
             rm -f "manager_apk/${APK_NAME}"
         fi
 
@@ -78,7 +78,7 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
         fi
     done
 
-    echo "  [!] CNB manager-ci unavailable after retries. Falling back to Forgejo..."
+    echo "  [!] Codeberg manager-ci unavailable after retries. Falling back to Forgejo..."
 
     # 1. Fallback to Forgejo Releases (supports both arm64-v8a and universal -release.apk)
     if [ -z "$FORGEJO_JSON" ]; then
@@ -115,7 +115,7 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
     else
         echo "  [!] Could not resolve APK from Forgejo. Falling back to GitHub Releases..."
     fi
-
+    
     # 2. Fallback to GitHub Releases (latest release, then manager-ci tag)
     GH_REL_JSON=$(curl -sL -H "Authorization: token $GH_TOKEN" \
       "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null || true)
