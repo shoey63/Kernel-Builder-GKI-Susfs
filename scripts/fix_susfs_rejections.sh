@@ -60,6 +60,73 @@ if [ -f "common/fs/proc/task_mmu.c.rej" ]; then
     fi
 fi
 
+# 4. Kernel 5.10/5.15: Fix fs/stat.c vfs_statx rejection
+if [ -f "common/fs/stat.c.rej" ]; then
+    echo ">>> Found stat.c.rej. Analyzing failure type..."
+    if grep -q "vfs_statx" "common/fs/stat.c.rej" && grep -q "ksu_handle_stat" "common/fs/stat.c.rej"; then
+        echo "  -> vfs_statx rejection detected. Injecting SuSFS stat/kstat hooks surgically..."
+
+        if awk '
+        BEGIN { in_func = 0; did_lookup = 0; did_kstat = 0 }
+
+        /^(static )?int vfs_statx\(/ { in_func = 1 }
+
+        in_func && !did_lookup && /error = user_path_at\(dfd, filename, lookup_flags, &path\);/ {
+            print "#ifdef CONFIG_KSU_SUSFS"
+            print "\tfname = getname_flags(filename, lookup_flags, NULL);"
+            print ""
+            print "\tif (likely(susfs_is_current_proc_no_su()))"
+            print "\t\tgoto orig_flow;"
+            print ""
+            print "\tif (static_branch_likely(&ksu_su_compat_enabled)) {"
+            print "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))"
+            print "\t\t\tksu_handle_stat(&dfd, &fname, &flags);"
+            print "\t}"
+            print ""
+            print "orig_flow:"
+            print "\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);"
+            print "\t// no putname(fname) here as filename_lookup() has it done for us already;"
+            print "#else"
+            print $0
+            print "#endif // #ifdef CONFIG_KSU_SUSFS"
+            did_lookup = 1
+            next
+        }
+
+        in_func && !did_kstat && /stat->mnt_id = real_mount\(path\.mnt\)->mnt_id;/ {
+            print "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT"
+            print "\tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {"
+            print "\t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);"
+            print "\t\tgoto bypass_orig_flow;"
+            print "\t}"
+            print "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT"
+            print $0
+            print "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT"
+            print "bypass_orig_flow:"
+            print "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT"
+            did_kstat = 1
+            next
+        }
+
+        in_func && /^\}/ { in_func = 0 }
+
+        { print $0 }
+
+        END {
+            if (!(did_lookup && did_kstat)) exit 1
+        }
+        ' common/fs/stat.c > common/fs/stat.c.tmp; then
+            mv common/fs/stat.c.tmp common/fs/stat.c
+            echo "  -> stat.c vfs_statx hook injection verified!"
+            rm "common/fs/stat.c.rej"
+        else
+            rm -f common/fs/stat.c.tmp
+            echo "  [-] WARNING: stat.c vfs_statx anchor line mismatch! Dumping vfs_statx() for inspection:" >&2
+            awk '/^(static )?int vfs_statx\(/,/^\}/' common/fs/stat.c >&2 || true
+        fi
+    fi
+fi
+
 # Final Validation
 echo ">>> Checking for unresolved patch rejections..."
 mapfile -t REMAINING_REJ < <(find common -type f -name '*.rej')
