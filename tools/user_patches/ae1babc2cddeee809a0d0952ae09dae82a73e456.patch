@@ -1,0 +1,77 @@
+From ae1babc2cddeee809a0d0952ae09dae82a73e456 Mon Sep 17 00:00:00 2001
+From: simonpunk <simonpunk2016@gmail.com>
+Date: Sun, 8 Nov 2026 15:53:49 +0800
+Subject: [PATCH] Bump version to 2.4.0
+
+[Upstream]
+- Sync with the official KernelSU v3.3.1 and later main repo commits
+- Latest synced KernelSU commit: https://github.com/tiann/KernelSU/commit/019a3c0103a8f8d56675546016c4073d0fd18352
+- Users have to use KernelSU manager 32620+ due to UAPI changes
+- For upstream KernelSU, sync up or revert to the above commit to avoid patch errors
+
+[Changes]
+- kernel & KernelSU: Add priority_uid_filter to hide user-selected app uids from getpriority/setpriority/ioprio_get/ioprio_set
+- kernel & KernelSU: priority_uid_filter: Add CMD_SUSFS_SET_PRIORITY_UID_FILTER (0x60030), resolve uids from /data/system/packages.list
+- kernel & KernelSU: priority_uid_filter: Make it a compile-time feature (KSU_SUSFS_PRIORITY_UID_FILTER) and re-resolve package names via the KernelSU package observer
+- kernel: priority_uid_filter: Fix UAF bugs and kworker not able to run; use O_NOATIME when reading packages.list
+- kernel & KernelSU: SUS_MOUNT: Refactor spoofing logic, no longer relies on kernel_umount
+- kernel & KernelSU: SUS_MOUNT, SUS_KSTAT and OPEN_REDIRECT now work independently and can be combined
+- kernel: SUS_MOUNT: Always effective for TIF_PROC_UMOUNTED processes and spoof __lookup_mnt() for zygote-spawned apps
+- kernel: SUS_MOUNT: Fix potential mount minor dev gap detection by raising the default dev minor to (1 << 12)
+- kernel: SUS_MOUNT: Fix race condition in clone_mnt()
+- kernel: SUS_KSTAT: Always effective for app uids ((uid % 100000) >= 10000)
+- kernel: SUS_KSTAT: Expand hash buckets to 14 bits and improve cache locality
+- kernel: SUS_KSTAT: Log target_dev and spoofed_mnt_id for new entries
+- kernel: SUS_KSTAT: Fix spoofing when combining add_sus_kstat and update_sus_kstat
+- kernel: SUS_KSTAT: Fix wrong spoofing logic in vfs_statfs(), wrong KSTAT_SPOOF_CTIME_TV_SEC bit, zeroed f_flags and is_statically type
+- kernel: SUS_KSTAT: Fix memory leak in update_sus_kstat() when no entry matches
+- kernel: SUS_KSTAT: Skip mount_lock in the non-sus fast path
+- kernel: OPEN_REDIRECT: Refactor and make it independent; SUS_KSTAT is required for redirected paths visible to apps
+- kernel: OPEN_REDIRECT: Expand hash buckets to 14 bits and improve cache locality
+- kernel: OPEN_REDIRECT: Fix dangling nd->name in do_o_path()/do_tmpfile()
+- kernel & KernelSU: Refactor selinux_hide (partially done) with recorded type/rule lookups and full tuple comparison
+- kernel: Fix SELinux leaks in sel_open_handle_status() and sync the global sidtab; reuse upstream selinux_hide code
+- kernel: Rate limit logging of sus SELinux types and rules
+- kernel & KernelSU: sucompat: Imitate upstream execveat logic
+- kernel & KernelSU: Fix [ksu_driver_su] being wrongly installed before the su session
+- kernel: Fix spoofed /proc/cmdline being emitted twice under seqlock retry
+- kernel: Fix NULL deref in susfs_get_enabled_features()
+- kernel: Rebase patches onto android13-5.15.211 and improve compatibility with newer/older GKI kernel sources
+- kernel & KernelSU: Remove unused code
+- ksu_susfs: Add set_priority_uid_filter command, update CLI description and prebuilt binary
+- ksu_module_susfs: Update boot-completed.sh template
+---
+ kernel_patches/include/linux/susfs.h | 2 +-
+ ksu_module_susfs/module.prop         | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/kernel_patches/include/linux/susfs.h b/kernel_patches/include/linux/susfs.h
+index 02038d5b..ec6f9312 100644
+--- a/kernel_patches/include/linux/susfs.h
++++ b/kernel_patches/include/linux/susfs.h
+@@ -9,7 +9,7 @@
+ #include <linux/susfs_def.h>
+ #include <linux/statfs.h>
+ 
+-#define SUSFS_VERSION "v2.3.0"
++#define SUSFS_VERSION "v2.4.0"
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(5,0,0)
+ #define SUSFS_VARIANT "NON-GKI"
+ #else
+diff --git a/ksu_module_susfs/module.prop b/ksu_module_susfs/module.prop
+index fa696b44..8dce95db 100644
+--- a/ksu_module_susfs/module.prop
++++ b/ksu_module_susfs/module.prop
+@@ -1,7 +1,7 @@
+ id=susfs4ksu
+ name=SUSFS-FOR-KERNELSU
+-version=v2.3.0
+-versionCode=202000
++version=v2.4.0
++versionCode=204000
+ author=simonpunk@gitlab.com
+ description=An addon root hiding service for KernelSU compiled with patched kernel source.
+ 
+-- 
+GitLab
+
