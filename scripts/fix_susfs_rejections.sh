@@ -127,6 +127,66 @@ if [ -f "common/fs/stat.c.rej" ]; then
     fi
 fi
 
+# 5. Kernel 6.6+: Fix scripts/kallsyms.c undeclared 'p' from susfs4ksu@8451587a
+if [ -f "common/scripts/kallsyms.c" ] && grep -Fq "for (p = ksu_susfs_prefixes; *p; p++)" "common/scripts/kallsyms.c"; then
+    echo ">>> Checking scripts/kallsyms.c for undeclared 'p' in is_ignored_symbol()..."
+    rc=0
+    awk '
+    BEGIN { in_func = 0; has_p_decl = 0; state = 0; fixed = 0 }
+
+    /^static bool is_ignored_symbol\(/ { in_func = 1; has_p_decl = 0 }
+
+    in_func && state == 0 && /^[[:space:]]*(static[[:space:]]+)?const[[:space:]]+char[[:space:]]+\*[[:space:]]*(const[[:space:]]+)?\*[[:space:]]*p[[:space:]]*[;=]/ {
+        has_p_decl = 1
+    }
+
+    in_func && !has_p_decl && state == 0 && /for \(p = ksu_susfs_prefixes; \*p; p\+\+\)/ {
+        print "\t{"
+        print "\t\tconst char * const *ksu_p;"
+        print "\t\tfor (ksu_p = ksu_susfs_prefixes; *ksu_p; ksu_p++)"
+        state = 1
+        next
+    }
+
+    state == 1 && /strncmp\(name, \*p, strlen\(\*p\)\)/ {
+        gsub(/\*p/, "*ksu_p")
+        print
+        state = 2
+        next
+    }
+
+    state == 2 && /return true;/ {
+        print
+        print "\t}"
+        state = 0
+        fixed = 1
+        next
+    }
+
+    in_func && /^\}/ { in_func = 0 }
+
+    { print }
+
+    END {
+        if (state != 0) exit 2
+        if (fixed) exit 0
+        exit 10
+    }
+    ' common/scripts/kallsyms.c > common/scripts/kallsyms.c.tmp || rc=$?
+
+    if [ "$rc" -eq 0 ]; then
+        mv common/scripts/kallsyms.c.tmp common/scripts/kallsyms.c
+        echo "  -> Fixed undeclared 'p' in scripts/kallsyms.c (scoped ksu_p loop)."
+    elif [ "$rc" -eq 10 ]; then
+        rm -f common/scripts/kallsyms.c.tmp
+        echo "  -> [i] SKIPPED: 'p' is already declared before the loop in is_ignored_symbol()."
+    else
+        rm -f common/scripts/kallsyms.c.tmp
+        echo "  [-] CRITICAL: Unexpected scripts/kallsyms.c loop structure; fixup aborted." >&2
+        exit 1
+    fi
+fi
+
 # Final Validation
 echo ">>> Checking for unresolved patch rejections..."
 mapfile -t REMAINING_REJ < <(find common -type f -name '*.rej')
