@@ -340,14 +340,16 @@ jobs:
         run: |
           # Resolving upstream hash for ${{ inputs.root_manager }}
           if [ "${ROOT_MANAGER}" = "SukiSU-Nova" ]; then
-              echo ">>> SukiSU-Nova: Resolving bleeding-edge main commit from Forgejo (GitHub fallback if fails)..."
-              SHA=$(curl -sL --connect-timeout 10 --max-time 20 \
+              echo ">>> SukiSU-Nova: Resolving bleeding-edge main commit from Forgejo (fork fallback if fails)..."
+              SHA=$(curl -4 --http1.1 -sL --connect-timeout 10 --max-time 20 \
                 "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci" 2>/dev/null \
                 | jq -r '.target_commitish // empty' 2>/dev/null || true)
               SOURCE="Forgejo manager-ci release"
 
               if ! [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
-                  SHA=$(git ls-remote "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk '{print $1}' || true)
+                  SHA=$(timeout 30 git -c http.version=HTTP/1.1 ls-remote \
+                    "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null \
+                    | awk '{print $1}' || true)
                   SOURCE="Forgejo git ls-remote"
               fi
 
@@ -356,14 +358,14 @@ jobs:
                   echo "UPSTREAM_HASH=$SHA" >> "$GITHUB_ENV"
                   echo "UPSTREAM_RUN_ID=forgejo-manager-ci" >> "$GITHUB_ENV"
               else
-                  echo "[-] Warning: Forgejo unreachable. Falling back to GitHub git ls-remote..."
-                  SHA=$(git ls-remote "https://github.com/$UPSTREAM_REPO.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk '{print $1}' || true)
+                  echo "[-] Warning: Forgejo unreachable. Falling back to shoey63/SukiSU-Nova..."
+                  SHA=$(git ls-remote "https://github.com/shoey63/SukiSU-Nova.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk '{print $1}' || true)
                   if [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
-                      echo ">>> SUCCESS! Resolved GitHub main SHA via fallback: ${SHA:0:7}"
+                      echo ">>> SUCCESS! Resolved fork main SHA via fallback: ${SHA:0:7}"
                       echo "UPSTREAM_HASH=$SHA" >> "$GITHUB_ENV"
-                      echo "UPSTREAM_RUN_ID=github-release-fallback" >> "$GITHUB_ENV"
+                      echo "UPSTREAM_RUN_ID=fork-fallback" >> "$GITHUB_ENV"
                   else
-                      echo "[-] FATAL: Failed to resolve SukiSU-Nova Upstream Hash from both Forgejo and GitHub."
+                      echo "[-] FATAL: Failed to resolve SukiSU-Nova Upstream Hash from both Forgejo and shoey63/SukiSU-Nova."
                       exit 1
                   fi
               fi
@@ -395,7 +397,37 @@ jobs:
                  exit 1
               fi
           fi
+          
+      - name: Restore SukiSU-Nova APK Cache
+        if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true
+        id: sukisu_apk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: manager_apk
+          key: sukisu-nova-apk-${{ env.UPSTREAM_HASH || format('stable-{0}', github.run_id) }}
+          restore-keys: |
+            sukisu-nova-apk-
 
+      - name: Stage & Mirror SukiSU-Nova Manager APK
+        if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUKISU_MIRROR_TOKEN: ${{ secrets.SUKISU_MIRROR_TOKEN }}
+          SUKISU_PRESTAGE: "true"
+          SUKISU_CACHE_HIT: ${{ steps.sukisu_apk_cache.outputs.cache-hit }}
+          UPSTREAM_HASH: ${{ env.UPSTREAM_HASH }}
+        run: |
+          chmod +x scripts/fetch_manager.sh
+          ./scripts/fetch_manager.sh "SukiSU-Nova" "$GH_TOKEN" "$UPSTREAM_HASH"
+
+      - name: Save SukiSU-Nova APK Cache
+        if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true && env.SUKISU_CACHE_SAVE == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: manager_apk
+          key: sukisu-nova-apk-${{ env.UPSTREAM_HASH || format('v{0}', env.SUKISU_APK_VER) }}
+          
       - name: Integrate Root Manager (${{ inputs.root_manager }})
         if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true
         env:
@@ -512,57 +544,20 @@ jobs:
   
       - name: Inject KernelPatch (KPM) Engine
         if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Extract kpimg from Codeberg manager-ci APK (GitHub fallback) and build kptools
-          UA="Custom-GKI-CI/1.0"
-          CODEBERG_API_URL="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
-
-          echo ">>> Fetching SukiSU-Nova APK to extract kpimg (Codeberg primary, GitHub fallback)..."
-          APK_URL=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 25 "$CODEBERG_API_URL" 2>/dev/null \
-            | jq -r '[.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)] | (map(select(.name | test("arm64-v8a"))) + .) | .[0].browser_download_url // empty' 2>/dev/null || true)
-
-          KPIMG_OK="false"
-          if [ -n "$APK_URL" ]; then
-              echo "  -> Trying Codeberg APK: $APK_URL"
-              if curl -sSL -A "$UA" --retry 3 --connect-timeout 10 --max-time 120 -o manager.apk "$APK_URL" \
-                 && [ -s manager.apk ] \
-                 && unzip -jo manager.apk "assets/kpm/kpimg"; then
-                  KPIMG_OK="true"
-                  echo "  -> Extracted kpimg from Codeberg APK."
-              else
-                  echo "  [!] Codeberg APK download or kpimg extraction failed; falling back to GitHub..."
-                  rm -f manager.apk kpimg
-              fi
+          STAGED_APK=$(find manager_apk -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          if [ -z "$STAGED_APK" ] || [ ! -s "$STAGED_APK" ]; then
+              echo "[-] FATAL: Pre-staged SukiSU-Nova APK not found in manager_apk/."
+              exit 1
           fi
-
-          if [ "$KPIMG_OK" != "true" ]; then
-              SUKI_API="https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/releases/latest"
-              APK_URL=$(curl -s -H "Authorization: token $GH_TOKEN" "$SUKI_API" \
-                | jq -r '.assets[]? | select(.name | endswith(".apk")) | .browser_download_url' | head -n 1 || true)
-
-              if [ -z "$APK_URL" ] || [ "$APK_URL" = "null" ]; then
-                  echo "  [!] GitHub API failed; falling back to HTML scraping..."
-                  APK_URL=$(curl -s "https://github.com/SukiSU-Nova/SukiSU-Nova/releases/latest" \
-                    | grep -oE 'href="/SukiSU-Nova/SukiSU-Nova/releases/download/[^/]+/[^"]+\.apk"' | head -n 1 | sed 's/^href="//;s/"$//' || true)
-                  [ -n "$APK_URL" ] && APK_URL="https://github.com$APK_URL"
-              fi
-
-              if [ -z "$APK_URL" ] || [ "$APK_URL" = "null" ]; then
-                  echo "[-] FATAL: Could not resolve SukiSU-Nova APK download URL from Codeberg or GitHub."
-                  exit 1
-              fi
-
-              echo "  -> Downloading fallback GitHub APK: $APK_URL"
-              curl -sSL --retry 3 --connect-timeout 10 --max-time 120 -o manager.apk "$APK_URL"
-              unzip -jo manager.apk "assets/kpm/kpimg" || { echo "[-] FATAL: Failed to extract kpimg from APK"; exit 1; }
-          fi
+          echo ">>> Extracting kpimg from pre-staged APK: $(basename "$STAGED_APK")"
+          unzip -jo "$STAGED_APK" "assets/kpm/kpimg" || { echo "[-] FATAL: Failed to extract kpimg from $STAGED_APK"; exit 1; }
 
           echo "::group::Compiling kptools from source (Forgejo primary, GitHub fallback)"
           rm -rf kp_src
-          if ! git clone --depth 1 https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch.git kp_src; then
-              echo "  [!] Forgejo clone failed; falling back to GitHub mirror..."
+          if ! timeout 45 git -c http.version=HTTP/1.1 clone --depth 1 \
+              https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch.git kp_src; then
+              echo "  [!] Forgejo clone failed/timed out; falling back to GitHub mirror..."
               rm -rf kp_src
               git clone --depth 1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kp_src
           fi

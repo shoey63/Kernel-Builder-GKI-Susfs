@@ -7,46 +7,160 @@ VARIANT="${1}"
 GH_TOKEN="${2}"
 UPSTREAM_HASH="${3:-}"
 
-# Inherit the repository variable from the YAML environment
 REPO="${UPSTREAM_REPO}"
 
 echo ">>> Searching $REPO for a Release Manager..."
 
 # ==========================================
-# 0. SUKISU-NOVA FETCH (CODEBERG PRIMARY -> FORGEJO -> GITHUB FALLBACK)
+# 0. SUKISU-NOVA FETCH (CACHE -> CODEBERG -> FORK MIRROR -> RESTORED CACHE)
 # ==========================================
 if [ "$VARIANT" == "SukiSU-Nova" ]; then
     mkdir -p manager_apk
-    echo ">>> SukiSU-Nova detected: Querying Codeberg release API (manager-ci) for arm64-v8a APK..."
 
     UA="Custom-GKI-CI/1.0"
     CODEBERG_API_URL="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
     CODEBERG_DL_BASE="https://codeberg.org/zako_nya/SukiSU/releases/download/manager-ci"
+    MIRROR_REPO="shoey63/SukiSU-Nova"
+    MIRROR_TAG="manager-ci"
+
+    validate_apk() {
+        local f="$1"
+        [ -s "$f" ] \
+            && unzip -tq "$f" >/dev/null 2>&1 \
+            && unzip -l "$f" "assets/kpm/kpimg" >/dev/null 2>&1
+    }
+
+    extract_ver_code() {
+        basename "$1" | sed -nE 's/.*_([0-9]+)(-[^.]*)?\.apk$/\1/p' || true
+    }
+
+    export_apk_env() {
+        local apk_path="$1"
+        local save_flag="$2"
+        local ver_code
+        ver_code="$(extract_ver_code "$apk_path")"
+        if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "SUKISU_APK_PATH=${apk_path}" >> "$GITHUB_ENV"
+            echo "SUKISU_APK_VER=${ver_code:-0}" >> "$GITHUB_ENV"
+            echo "SUKISU_CACHE_SAVE=${save_flag}" >> "$GITHUB_ENV"
+        fi
+    }
+
+    mirror_to_fork() {
+        local apk_path="$1"
+        local apk_name ver_code existing_assets
+        apk_name="$(basename "$apk_path")"
+        ver_code="$(extract_ver_code "$apk_name")"
+
+        if [ -z "${SUKISU_MIRROR_TOKEN:-}" ]; then
+            echo "  [i] SUKISU_MIRROR_TOKEN not set; skipping mirror sync to ${MIRROR_REPO}."
+            return 0
+        fi
+        if ! command -v gh >/dev/null 2>&1; then
+            echo "  [i] gh CLI unavailable; skipping mirror sync to ${MIRROR_REPO}."
+            return 0
+        fi
+
+        echo ">>> Syncing verified APK to rolling mirror (${MIRROR_REPO}@${MIRROR_TAG})..."
+        existing_assets=$(GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release view "$MIRROR_TAG" \
+            --repo "$MIRROR_REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)
+
+        if echo "$existing_assets" | grep -Fxq "$apk_name"; then
+            echo "  [i] Mirror already hosts ${apk_name}; no upload needed."
+            return 0
+        fi
+
+        local rel_title="Manager CI (${ver_code:-rolling})"
+        local rel_notes="Rolling SukiSU-Nova Manager CI APK mirror (auto-synced from Codeberg). Commit: ${UPSTREAM_HASH:-rolling}"
+
+        if ! GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release view "$MIRROR_TAG" --repo "$MIRROR_REPO" >/dev/null 2>&1; then
+            if GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release create "$MIRROR_TAG" "$apk_path" \
+                --repo "$MIRROR_REPO" --target main --prerelease \
+                --title "$rel_title" --notes "$rel_notes"; then
+                echo "  [+] Created ${MIRROR_REPO}@${MIRROR_TAG} with ${apk_name}."
+            else
+                echo "::warning::Failed to create rolling mirror release on ${MIRROR_REPO}."
+            fi
+            return 0
+        fi
+
+        if GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release upload "$MIRROR_TAG" "$apk_path" \
+            --repo "$MIRROR_REPO" --clobber; then
+            while IFS= read -r old_asset; do
+                [ -z "$old_asset" ] && continue
+                [ "$old_asset" = "$apk_name" ] && continue
+                GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release delete-asset "$MIRROR_TAG" "$old_asset" \
+                    --repo "$MIRROR_REPO" --yes >/dev/null 2>&1 || true
+            done <<< "$existing_assets"
+
+            GH_TOKEN="$SUKISU_MIRROR_TOKEN" gh release edit "$MIRROR_TAG" \
+                --repo "$MIRROR_REPO" --title "$rel_title" --notes "$rel_notes" >/dev/null 2>&1 || true
+            echo "  [+] Updated ${MIRROR_REPO}@${MIRROR_TAG} -> ${apk_name}."
+        else
+            echo "::warning::Failed to upload ${apk_name} to ${MIRROR_REPO}@${MIRROR_TAG}."
+        fi
+    }
+
+    # Inspect any existing APK in manager_apk/ (pre-staged or restored via actions/cache)
+    EXISTING_APK=$(find manager_apk -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+    EXISTING_VER=0
+    if [ -n "$EXISTING_APK" ]; then
+        if validate_apk "$EXISTING_APK"; then
+            EXISTING_VER=$(extract_ver_code "$EXISTING_APK")
+            EXISTING_VER="${EXISTING_VER:-0}"
+        else
+            echo "  [!] Removing invalid cached APK: $(basename "$EXISTING_APK")"
+            rm -f "$EXISTING_APK"
+            EXISTING_APK=""
+        fi
+    fi
+
+    # Late workflow invocation: reuse pre-staged APK immediately with zero network calls
+    if [ "${SUKISU_PRESTAGE:-false}" != "true" ] && [ -n "$EXISTING_APK" ]; then
+        echo ">>> Reusing pre-staged SukiSU-Nova APK: $(basename "$EXISTING_APK")"
+        ls -1 manager_apk/
+        exit 0
+    fi
+
+    # Exact actions/cache hit on a pinned dynamic commit SHA: skip Codeberg entirely
+    if [ "${SUKISU_CACHE_HIT:-false}" = "true" ] && [ -n "$EXISTING_APK" ] \
+       && [[ "$UPSTREAM_HASH" =~ ^[0-9a-f]{7,40}$ ]]; then
+        echo ">>> Exact cache hit for ${UPSTREAM_HASH:0:7}: $(basename "$EXISTING_APK") (skipping Codeberg)."
+        export_apk_env "$EXISTING_APK" "false"
+        ls -1 manager_apk/
+        exit 0
+    fi
+
+    # 1. Primary: Codeberg manager-ci (IPv4 + HTTP/1.1, fast fail on TCP timeout)
+    echo ">>> Querying Codeberg release API (manager-ci) for arm64-v8a APK..."
     FORGEJO_JSON=""
-
-    # Retry once in case rolling asset replacement is mid-flight
     for attempt in 1 2; do
-        CB_RESP=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 30 \
-          -w "\nHTTP_CODE:%{http_code}" "$CODEBERG_API_URL" 2>&1 || true)
-        CB_CODE=$(echo "$CB_RESP" | tail -n 1 | sed 's/^HTTP_CODE://')
-        CB_BODY=$(echo "$CB_RESP" | sed '$d')
+        CB_BODY_FILE=$(mktemp)
+        CB_CODE=$(curl -4 --http1.1 -sSL -A "$UA" -H "Accept: application/json" \
+            --connect-timeout 12 --max-time 25 \
+            -w "%{http_code}" -o "$CB_BODY_FILE" "$CODEBERG_API_URL" 2>/dev/null || true)
+        CB_CODE="${CB_CODE: -3}"
+        CB_CODE="${CB_CODE:-000}"
 
-        CB_ENTRY=$(echo "$CB_BODY" | jq -r '
-          [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-          | (map(select(.name | test("arm64-v8a"))) + .)
-          | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
-        ' 2>/dev/null || true)
+        CB_ENTRY=$(jq -r '
+            [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
+            | (map(select(.name | test("arm64-v8a"))) + .)
+            | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
+        ' "$CB_BODY_FILE" 2>/dev/null || true)
+        rm -f "$CB_BODY_FILE"
 
         APK_NAME=""
         APK_URL=""
         if [ -n "$CB_ENTRY" ]; then
             APK_NAME=$(echo "$CB_ENTRY" | cut -d'|' -f1)
             APK_URL=$(echo "$CB_ENTRY" | cut -d'|' -f2)
+        elif [ "$CB_CODE" = "000" ]; then
+            echo "  [!] [Attempt ${attempt}/2] Codeberg unreachable (HTTP 000 / connect timeout)."
         else
-            echo "  [!] [Attempt ${attempt}/2] Codeberg release metadata empty/invalid (HTTP ${CB_CODE}). Snippet: $(echo "$CB_BODY" | tr -d '\r\n' | head -c 120)"
+            echo "  [!] [Attempt ${attempt}/2] Codeberg API returned HTTP ${CB_CODE}; resolving filename from Forgejo title..."
             if [ -z "$FORGEJO_JSON" ]; then
-                FORGEJO_JSON=$(curl -sL --retry 3 --connect-timeout 10 --max-time 30 \
-                  "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
+                FORGEJO_JSON=$(curl -4 --http1.1 -sL --connect-timeout 10 --max-time 20 \
+                    "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
             fi
             FJ_TITLE=$(echo "$FORGEJO_JSON" | jq -r '.[] | select(.tag_name == "manager-ci") | .name // empty' 2>/dev/null | head -n 1 || true)
             FJ_CODE=$(echo "$FJ_TITLE" | sed -nE 's/.*\(([0-9]+)\).*/\1/p')
@@ -54,105 +168,99 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
             FJ_TAG="${FJ_TAG:-3.0.0}"
 
             if [ -n "$FJ_CODE" ]; then
-                echo "  -> Trying direct Codeberg URL using Forgejo title ('${FJ_TITLE}' -> v${FJ_TAG}_${FJ_CODE})..."
                 APK_NAME="SukiSU_Nova_v${FJ_TAG}_${FJ_CODE}-arm64-v8a-release.apk"
                 APK_URL="${CODEBERG_DL_BASE}/${APK_NAME}"
             fi
         fi
 
         if [ -n "$APK_URL" ]; then
-            echo "  -> [Attempt ${attempt}/2] Fetching Codeberg APK: $APK_NAME"
-            CB_DL_CODE=$(curl -sSL -A "$UA" --retry 3 --connect-timeout 10 --max-time 120 \
-              -w "%{http_code}" -o "manager_apk/${APK_NAME}" "$APK_URL" 2>/dev/null || echo "000")
-            if [ "$CB_DL_CODE" = "200" ] && [ -s "manager_apk/${APK_NAME}" ] && unzip -tq "manager_apk/${APK_NAME}" >/dev/null 2>&1; then
-                echo ">>> Manager successfully staged from Codeberg!"
+            # Avoid re-downloading if restored cache already has this exact filename
+            if [ -n "$EXISTING_APK" ] && [ "$(basename "$EXISTING_APK")" = "$APK_NAME" ]; then
+                echo ">>> Codeberg latest matches restored cache (${APK_NAME}); skipping redundant download."
+                mirror_to_fork "$EXISTING_APK"
+                # Save cache under the current SHA key if this was a restore-key hit on dynamic
+                SAVE_FLAG="false"
+                [[ "$UPSTREAM_HASH" =~ ^[0-9a-f]{7,40}$ ]] && SAVE_FLAG="true"
+                export_apk_env "$EXISTING_APK" "$SAVE_FLAG"
                 ls -1 manager_apk/
                 exit 0
             fi
-            echo "  [!] Codeberg APK download failed or invalid archive (HTTP ${CB_DL_CODE})."
-            rm -f "manager_apk/${APK_NAME}"
+
+            echo "  -> [Attempt ${attempt}/2] Downloading Codeberg APK: ${APK_NAME}"
+            TMP_APK=$(mktemp)
+            CB_DL_CODE=$(curl -4 --http1.1 -sSL -A "$UA" --connect-timeout 12 --max-time 45 \
+                -w "%{http_code}" -o "$TMP_APK" "$APK_URL" 2>/dev/null || true)
+            CB_DL_CODE="${CB_DL_CODE: -3}"
+            CB_DL_CODE="${CB_DL_CODE:-000}"
+
+            if [ "$CB_DL_CODE" = "200" ] && validate_apk "$TMP_APK"; then
+                rm -f manager_apk/*.apk
+                mv "$TMP_APK" "manager_apk/${APK_NAME}"
+                echo ">>> Manager verified and staged from Codeberg: ${APK_NAME}"
+                mirror_to_fork "manager_apk/${APK_NAME}"
+                export_apk_env "manager_apk/${APK_NAME}" "true"
+                ls -1 manager_apk/
+                exit 0
+            fi
+            echo "  [!] Codeberg APK download failed or invalid (HTTP ${CB_DL_CODE})."
+            rm -f "$TMP_APK"
         fi
 
-        if [ "$attempt" -lt 2 ]; then
-            sleep 15
-        fi
+        [ "$attempt" -lt 2 ] && sleep 8
     done
 
-    echo "  [!] Codeberg manager-ci unavailable after retries. Falling back to Forgejo..."
+    # 2. Fallback #1: Rolling mirror on shoey63/SukiSU-Nova@manager-ci (GitHub CDN)
+    echo "  [!] Codeberg unavailable. Checking rolling mirror (${MIRROR_REPO}@${MIRROR_TAG})..."
+    MIRROR_JSON=$(curl -4 -sSL -H "Authorization: token ${GH_TOKEN}" --connect-timeout 10 --max-time 20 \
+        "https://api.github.com/repos/${MIRROR_REPO}/releases/tags/${MIRROR_TAG}" 2>/dev/null || true)
 
-    # 1. Fallback to Forgejo Releases (supports both arm64-v8a and universal -release.apk)
-    if [ -z "$FORGEJO_JSON" ]; then
-        FORGEJO_JSON=$(curl -sL --retry 3 --connect-timeout 10 --max-time 30 \
-          "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
-    fi
-
-    APK_ENTRY=$(echo "$FORGEJO_JSON" | jq -r --arg sha "${UPSTREAM_HASH}" --arg short "${UPSTREAM_HASH:0:7}" '
-      def pick_apk:
+    MIRROR_ENTRY=$(echo "$MIRROR_JSON" | jq -r '
         [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
         | (map(select(.name | test("arm64-v8a"))) + .)
-        | .[0] // empty;
-
-      (
-        [.[] | select((.target_commitish // "") as $tc | $tc == $sha or ($short != "" and ($tc | startswith($short)))) | pick_apk] +
-        [.[] | select(.tag_name == "manager-ci") | pick_apk] +
-        [.[] | select(.tag_name | test("^v[0-9]")) | pick_apk]
-      ) | first | if . then "\(.name)|\(.browser_download_url)" else empty end
+        | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
     ' 2>/dev/null || true)
 
-    if [ -n "$APK_ENTRY" ]; then
-        APK_NAME=$(echo "$APK_ENTRY" | cut -d'|' -f1)
-        APK_URL=$(echo "$APK_ENTRY" | cut -d'|' -f2)
-        echo "  -> Found Forgejo APK: $APK_NAME"
-        if curl -sL --retry 3 --connect-timeout 10 --max-time 120 -o "manager_apk/${APK_NAME}" "$APK_URL" \
-           && [ -s "manager_apk/${APK_NAME}" ] && unzip -tq "manager_apk/${APK_NAME}" >/dev/null 2>&1; then
-            echo ">>> Manager successfully staged from Forgejo!"
+    if [ -n "$MIRROR_ENTRY" ]; then
+        MIRROR_NAME=$(echo "$MIRROR_ENTRY" | cut -d'|' -f1)
+        MIRROR_URL=$(echo "$MIRROR_ENTRY" | cut -d'|' -f2)
+        MIRROR_VER=$(extract_ver_code "$MIRROR_NAME")
+        MIRROR_VER="${MIRROR_VER:-0}"
+
+        if [ -n "$EXISTING_APK" ] && [ "$EXISTING_VER" -ge "$MIRROR_VER" ]; then
+            echo "::warning::Codeberg unavailable; restored cache ($(basename "$EXISTING_APK")) is >= mirror (${MIRROR_NAME}). Using cache."
+            export_apk_env "$EXISTING_APK" "false"
             ls -1 manager_apk/
             exit 0
-        else
-            echo "  [!] Forgejo APK download failed or invalid. Falling back to GitHub Releases..."
-            rm -f "manager_apk/${APK_NAME}"
         fi
+
+        echo "  -> Downloading from rolling mirror: ${MIRROR_NAME}"
+        TMP_APK=$(mktemp)
+        if curl -4 -sSL -H "Authorization: token ${GH_TOKEN}" --connect-timeout 10 --max-time 45 \
+            -o "$TMP_APK" "$MIRROR_URL" && validate_apk "$TMP_APK"; then
+            rm -f manager_apk/*.apk
+            mv "$TMP_APK" "manager_apk/${MIRROR_NAME}"
+            echo "::warning::Codeberg unavailable; staged SukiSU-Nova APK from ${MIRROR_REPO}@${MIRROR_TAG} (${MIRROR_NAME})."
+            # Do not save under a new dynamic SHA key so future runs retry Codeberg
+            export_apk_env "manager_apk/${MIRROR_NAME}" "false"
+            ls -1 manager_apk/
+            exit 0
+        fi
+        rm -f "$TMP_APK"
+        echo "  [!] Rolling mirror APK download failed validation."
     else
-        echo "  [!] Could not resolve APK from Forgejo. Falling back to GitHub Releases..."
-    fi
-    
-    # 2. Fallback to GitHub Releases (latest release, then manager-ci tag)
-    GH_REL_JSON=$(curl -sL -H "Authorization: token $GH_TOKEN" \
-      "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null || true)
-
-    GH_APK_ENTRY=$(echo "$GH_REL_JSON" | jq -r '
-      [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-      | (map(select(.name | test("arm64-v8a"))) + .)
-      | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
-    ' 2>/dev/null || true)
-
-    if [ -z "$GH_APK_ENTRY" ]; then
-        GH_CI_JSON=$(curl -sL -H "Authorization: token $GH_TOKEN" \
-          "https://api.github.com/repos/$REPO/releases/tags/manager-ci" 2>/dev/null || true)
-        GH_APK_ENTRY=$(echo "$GH_CI_JSON" | jq -r '
-          [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-          | (map(select(.name | test("arm64-v8a"))) + .)
-          | .[0] | if . then "\(.name)|\(.browser_download_url)" else empty end
-        ' 2>/dev/null || true)
+        echo "  [!] No APK found on ${MIRROR_REPO}@${MIRROR_TAG}."
     fi
 
-    if [ -n "$GH_APK_ENTRY" ]; then
-        APK_NAME=$(echo "$GH_APK_ENTRY" | cut -d'|' -f1)
-        APK_URL=$(echo "$GH_APK_ENTRY" | cut -d'|' -f2)
-        echo ">>> Downloading fallback GitHub Release APK: $APK_NAME..."
-        if curl -sL --retry 3 --connect-timeout 10 --max-time 120 -H "Authorization: token $GH_TOKEN" -o "manager_apk/${APK_NAME}" "$APK_URL" \
-           && [ -s "manager_apk/${APK_NAME}" ] && unzip -tq "manager_apk/${APK_NAME}" >/dev/null 2>&1; then
-            echo ">>> Manager successfully staged from GitHub Releases!"
-            ls -1 manager_apk/
-            exit 0
-        else
-            echo "  [!] GitHub Release APK download failed or invalid."
-            rm -f "manager_apk/${APK_NAME}"
-        fi
+    # 3. Fallback #2: Restored actions/cache APK (safety net if mirror isn't seeded yet)
+    if [ -n "$EXISTING_APK" ]; then
+        echo "::warning::Codeberg and mirror unavailable; using restored actions/cache APK ($(basename "$EXISTING_APK"))."
+        export_apk_env "$EXISTING_APK" "false"
+        ls -1 manager_apk/
+        exit 0
     fi
 
-    echo "[-] Warning: Failed to locate SukiSU-Nova APK on CNB, Forgejo, and GitHub Releases."
-    exit 0
+    echo "[-] FATAL: Failed to obtain a valid SukiSU-Nova APK from Codeberg, ${MIRROR_REPO}@${MIRROR_TAG}, or actions/cache." >&2
+    exit 1
 fi
 
 # ==========================================

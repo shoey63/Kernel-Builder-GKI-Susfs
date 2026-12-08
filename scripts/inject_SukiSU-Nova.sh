@@ -5,21 +5,34 @@
 echo ">>> Executing Integration Module for SukiSU-Nova..."
 
 FORGEJO_GIT_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+FORK_GIT_URL="https://github.com/shoey63/SukiSU-Nova.git"
 GITHUB_GIT_URL="https://github.com/${UPSTREAM_REPO}.git"
 
-echo ">>> 1. Cloning target branch (${KSU_VARIANT_REF}) from ${KSU_VARIANT_REPO_URL}..."
-CLONED_FROM_FORGEJO="false"
-if git clone -b "${KSU_VARIANT_REF}" "${KSU_VARIANT_REPO_URL}" "${MANAGER_DIR}"; then
-    if [ "${KSU_VARIANT_REPO_URL}" = "${FORGEJO_GIT_URL}" ]; then
-        CLONED_FROM_FORGEJO="true"
-    fi
-elif [ "${KSU_VARIANT_REPO_URL}" = "${FORGEJO_GIT_URL}" ]; then
-    echo "  [!] Forgejo clone failed; falling back to GitHub mirror (${GITHUB_GIT_URL})..."
+git_forgejo() {
+    local attempt
+    for attempt in 1 2 3; do
+        if timeout 90 git -c http.version=HTTP/1.1 "$@"; then
+            return 0
+        fi
+        echo "  [!] Forgejo git attempt ${attempt}/3 failed..." >&2
+        [ "$attempt" -lt 3 ] && sleep 5
+    done
+    return 1
+}
+
+# Seed-clone from GitHub fork when targeting Forgejo so 99.9% of git objects transfer over GitHub's backbone
+CLONE_URL="${KSU_VARIANT_REPO_URL}"
+if [ "${KSU_VARIANT_REPO_URL}" = "${FORGEJO_GIT_URL}" ]; then
+    CLONE_URL="${FORK_GIT_URL}"
+    echo ">>> 1. Seed-cloning branch (${KSU_VARIANT_REF}) from GitHub fork (${FORK_GIT_URL})..."
+else
+    echo ">>> 1. Cloning target branch (${KSU_VARIANT_REF}) from ${CLONE_URL}..."
+fi
+
+if ! git clone -b "${KSU_VARIANT_REF}" "${CLONE_URL}" "${MANAGER_DIR}"; then
+    echo "  [!] Primary clone failed; falling back to ${GITHUB_GIT_URL}..."
     rm -rf "${MANAGER_DIR}"
     git clone -b "${KSU_VARIANT_REF}" "${GITHUB_GIT_URL}" "${MANAGER_DIR}"
-else
-    echo "[-] FATAL: Failed to clone ${KSU_VARIANT_REPO_URL} (${KSU_VARIANT_REF})."
-    exit 1
 fi
 
 ln -sfn "../${MANAGER_DIR}" "common/${MANAGER_DIR}"
@@ -33,47 +46,41 @@ echo ">>> Configuring dummy Git identity for transplant and hotfix operations...
 git config --global user.email "runner@github.actions"
 git config --global user.name "GitHub Actions Canary"
 
-if [ "${CLONED_FROM_FORGEJO}" = "true" ]; then
-    ACTIVE_UPSTREAM_URL="${FORGEJO_GIT_URL}"
-    UPSTREAM_MAIN_HEAD=$(git rev-parse HEAD)
-    echo ">>> 2. Already cloned directly from Forgejo (${UPSTREAM_MAIN_HEAD:0:7}); skipping redundant fetch."
+echo ">>> 2. Fetching Forgejo delta (${TARGET_BRANCH} + builtin) over HTTP/1.1..."
+UPSTREAM_BUILTIN_REF=""
+if git_forgejo fetch --quiet --tags --force "${FORGEJO_GIT_URL}" \
+    "+refs/heads/${TARGET_BRANCH}:refs/remotes/forgejo/${TARGET_BRANCH}" \
+    "+refs/heads/builtin:refs/remotes/forgejo/builtin"; then
+    UPSTREAM_MAIN_HEAD=$(git rev-parse "refs/remotes/forgejo/${TARGET_BRANCH}")
+    UPSTREAM_BUILTIN_REF="refs/remotes/forgejo/builtin"
+    echo "  -> Synced Forgejo delta: main=${UPSTREAM_MAIN_HEAD:0:7}, builtin=$(git rev-parse --short "${UPSTREAM_BUILTIN_REF}")"
 else
-    echo ">>> 2. Fetching upstream ${TARGET_BRANCH} from Forgejo (with GitHub fallback)..."
-    if git fetch --quiet --tags --force "${FORGEJO_GIT_URL}" "${TARGET_BRANCH}" 2>/dev/null; then
-        ACTIVE_UPSTREAM_URL="${FORGEJO_GIT_URL}"
-        echo "  -> Synced upstream ${TARGET_BRANCH} from Forgejo."
-    else
-        git fetch --quiet --tags --force "${GITHUB_GIT_URL}" "${TARGET_BRANCH}"
-        ACTIVE_UPSTREAM_URL="${GITHUB_GIT_URL}"
-        echo "  -> Synced upstream ${TARGET_BRANCH} from GitHub fallback."
-    fi
-    # Capture live upstream/main HEAD from Step 2 before Step 4 overwrites FETCH_HEAD
-    UPSTREAM_MAIN_HEAD=$(git rev-parse FETCH_HEAD 2>/dev/null || true)
+    echo "  [!] Forgejo delta fetch failed after 3 attempts; falling back to fork (${FORK_GIT_URL})."
+    UPSTREAM_MAIN_HEAD=$(git rev-parse "origin/${TARGET_BRANCH}" 2>/dev/null || git rev-parse HEAD)
+    UPSTREAM_BUILTIN_REF="origin/stable"
 fi
 
 if [ "${USE_DYNAMIC_TRANSPLANT}" == "true" ]; then
-    echo ">>> 3. Dynamic mode active: Anchoring clone to YAML-provided Upstream Hash (${UPSTREAM_HASH:0:7})..."
+    echo ">>> 3. Dynamic mode active: Anchoring clone to Upstream Hash (${UPSTREAM_HASH:0:7})..."
     if git cat-file -e "${UPSTREAM_HASH}^{commit}" 2>/dev/null; then
         git reset --hard "${UPSTREAM_HASH}"
     else
-        echo "  [!] Upstream hash ${UPSTREAM_HASH:0:7} not present in clone (mirror lag); staying on HEAD ($(git rev-parse --short HEAD))."
+        echo "  [!] Upstream hash ${UPSTREAM_HASH:0:7} not present; anchoring to ${UPSTREAM_MAIN_HEAD:0:7}."
+        git reset --hard "${UPSTREAM_MAIN_HEAD}"
         UPSTREAM_HASH=$(git rev-parse HEAD)
     fi
 
-    echo ">>> 4. Fetching upstream builtin branch..."
-    git fetch --quiet "${ACTIVE_UPSTREAM_URL}" builtin || git fetch --quiet "${GITHUB_GIT_URL}" builtin
-
-    echo ">>> 5. Transplanting built-in SuSFS kernel/ tree onto pristine main anchor..."
+    echo ">>> 4. Transplanting built-in SuSFS kernel/ tree from ${UPSTREAM_BUILTIN_REF}..."
     git rm -rf --quiet kernel/
-    git checkout FETCH_HEAD -- kernel/
+    git checkout "${UPSTREAM_BUILTIN_REF}" -- kernel/
 
-    # Materialize kernel/include/uapi symlink from upstream/builtin:uapi/ for Kleaf sandbox
+    # Materialize kernel/include/uapi symlink from builtin:uapi/ for Kleaf sandbox
     if [ -L "kernel/include/uapi" ]; then
         rm -f "kernel/include/uapi"
-        if git cat-file -e FETCH_HEAD:uapi 2>/dev/null; then
+        if git cat-file -e "${UPSTREAM_BUILTIN_REF}:uapi" 2>/dev/null; then
             mkdir -p "kernel/include"
-            git archive FETCH_HEAD uapi | tar -x -C "kernel/include"
-            echo "  [+] Materialized kernel/include/uapi from upstream/builtin:uapi/ for Kleaf sandbox."
+            git archive "${UPSTREAM_BUILTIN_REF}" uapi | tar -x -C "kernel/include"
+            echo "  [+] Materialized kernel/include/uapi from ${UPSTREAM_BUILTIN_REF}:uapi/ for Kleaf sandbox."
         elif [ -d "uapi" ]; then
             cp -r "uapi" "kernel/include/uapi"
             echo "  [+] Materialized kernel/include/uapi from repo uapi/ for Kleaf sandbox."
@@ -91,11 +98,9 @@ else
         UPSTREAM_HASH=$(git rev-parse HEAD)
     else
         echo ">>> 3. Stable mode active: Resolving true upstream anchor via HEAD~1..."
-        # Step back past the local 'chore: transplant...' commit to get the true upstream anchor
         UPSTREAM_HASH=$(git rev-parse HEAD~1)
     fi
 
-    # Export it so fetch_manager.sh can use it later
     echo "UPSTREAM_HASH=${UPSTREAM_HASH}" >> "$GITHUB_ENV"
     UPSTREAM_BRANCH="${KSU_VARIANT_REF}"
 
@@ -203,75 +208,26 @@ else
 fi
 
 # ==========================================
-# VERSION & METADATA RESOLUTION (CODEBERG -> FORGEJO -> GITHUB FALLBACK)
+# VERSION & METADATA RESOLUTION (PRE-STAGED APK -> LOCAL GIT MATH)
 # ==========================================
-echo ">>> Resolving SukiSU-Nova version metadata (Codeberg primary, Forgejo/GitHub fallback)..."
+echo ">>> Resolving SukiSU-Nova version metadata..."
 
-UA="Custom-GKI-CI/1.0"
-
-# 1. Determine base tag from git (filtering only v[0-9]* tags like manager/build.gradle.kts)
 CALCULATED_TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*" "${UPSTREAM_HASH}" 2>/dev/null | sed 's/^v//' || git tag --list "v[0-9]*" --sort=-v:refname | head -n 1 | sed 's/^v//' || echo "3.0.0")
 CALCULATED_TAG="${CALCULATED_TAG:-3.0.0}"
 
-# 2. Try Codeberg manager-ci first (with 1 retry for rolling asset replacement window)
-CODEBERG_API_URL="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
 APK_FILENAME=""
-for attempt in 1 2; do
-    CB_RESP=$(curl -sSL -A "$UA" -H "Accept: application/json" --retry 3 --connect-timeout 10 --max-time 25 \
-        -w "\nHTTP_CODE:%{http_code}" "$CODEBERG_API_URL" 2>&1 || true)
-    CB_CODE=$(echo "$CB_RESP" | tail -n 1 | sed 's/^HTTP_CODE://')
-    CB_BODY=$(echo "$CB_RESP" | sed '$d')
-
-    APK_FILENAME=$(echo "$CB_BODY" | jq -r '
-        [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-        | (map(select(.name | test("arm64-v8a"))) + .)
-        | .[0].name // empty
-    ' 2>/dev/null || true)
-
-    [ -n "$APK_FILENAME" ] && break
-    echo "  [!] [Attempt ${attempt}/2] Codeberg manager-ci metadata empty (HTTP ${CB_CODE})."
-    [ "$attempt" -lt 2 ] && sleep 15
-done
-
-# 3. Fallback to Forgejo releases if Codeberg is unavailable
-if [ -z "$APK_FILENAME" ]; then
-    echo "  [!] Codeberg release metadata unavailable. Falling back to Forgejo..."
-    FORGEJO_REL_JSON=$(curl -sL --retry 3 --connect-timeout 10 --max-time 25 \
-        "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
-
-    # 3a. Parse bleeding-edge version code from Forgejo's manager-ci release title: "Manager CI (35127)"
-    FJ_CI_TITLE=$(echo "$FORGEJO_REL_JSON" | jq -r '.[] | select(.tag_name == "manager-ci") | .name // empty' 2>/dev/null | head -n 1 || true)
-    FJ_CI_CODE=$(echo "$FJ_CI_TITLE" | sed -nE 's/.*\(([0-9]+)\).*/\1/p')
-
-    if [ -n "$FJ_CI_CODE" ]; then
-        APK_FILENAME="SukiSU_Nova_v${CALCULATED_TAG}_${FJ_CI_CODE}-arm64-v8a-release.apk"
-        echo "  -> Resolved bleeding-edge version from Forgejo manager-ci title ('${FJ_CI_TITLE}'): ${FJ_CI_CODE}"
+PRESTAGED_DIR="${GITHUB_WORKSPACE:-../..}/manager_apk"
+if [ -n "${SUKISU_APK_PATH:-}" ] && [ -f "${GITHUB_WORKSPACE:-../..}/${SUKISU_APK_PATH}" ]; then
+    APK_FILENAME=$(basename "${SUKISU_APK_PATH}")
+    echo "  -> Using pre-staged Manager APK: ${APK_FILENAME}"
+else
+    PRESTAGED_APK=$(find "$PRESTAGED_DIR" -maxdepth 1 -type f -name '*.apk' 2>/dev/null | head -n 1 || true)
+    if [ -n "$PRESTAGED_APK" ]; then
+        APK_FILENAME=$(basename "$PRESTAGED_APK")
+        echo "  -> Found pre-staged Manager APK: ${APK_FILENAME}"
     else
-        # 3b. Fall back to Forgejo release assets (exact SHA -> manager-ci -> newest v[0-9]*)
-        APK_FILENAME=$(echo "$FORGEJO_REL_JSON" | jq -r --arg sha "${UPSTREAM_HASH}" --arg short "${UPSTREAM_HASH:0:7}" '
-            def pick_apk:
-              [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-              | (map(select(.name | test("arm64-v8a"))) + .)
-              | .[0].name // empty;
-
-            (
-              [.[] | select((.target_commitish // "") as $tc | $tc == $sha or ($short != "" and ($tc | startswith($short)))) | pick_apk] +
-              [.[] | select(.tag_name == "manager-ci") | pick_apk] +
-              [.[] | select(.tag_name | test("^v[0-9]")) | pick_apk]
-            ) | first // empty
-        ' 2>/dev/null || true)
+        echo "  [i] No pre-staged APK found; falling back to local Git commit math."
     fi
-fi
-
-# 4. Fallback to GitHub Releases if both Codeberg and Forgejo are unavailable
-if [ -z "$APK_FILENAME" ]; then
-    echo "  [!] Forgejo release metadata unavailable. Falling back to GitHub Releases..."
-    GH_REL_JSON=$(curl -sL --connect-timeout 10 "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null || true)
-    APK_FILENAME=$(echo "$GH_REL_JSON" | jq -r '
-        [.assets[]? | select(.name | test("\\.apk$")) | select(.name | test("(?i)(debug|armeabi-v7a|x86_64|riscv64)") | not)]
-        | (map(select(.name | test("arm64-v8a"))) + .)
-        | .[0].name // empty
-    ' 2>/dev/null || true)
 fi
 
 # Extract version code and tag (works with or without -arm64-v8a in the filename)
