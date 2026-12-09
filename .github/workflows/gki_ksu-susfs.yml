@@ -74,7 +74,6 @@ on:
         type: string
         default: ''
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   MANIFEST_URL: https://android.googlesource.com/kernel/manifest
   OTA_URL: ${{ inputs.ota_url }}
 
@@ -83,7 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Evaluate OTA URL for payload.bin compatibility
         run: |
@@ -124,7 +123,7 @@ jobs:
           free -h
 
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Resolve Manifest Branch from Database
         id: resolve_manifest
@@ -401,7 +400,7 @@ jobs:
       - name: Restore SukiSU-Nova APK Cache
         if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true
         id: sukisu_apk_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: manager_apk
           key: sukisu-nova-apk-${{ env.UPSTREAM_HASH || format('stable-{0}', github.run_id) }}
@@ -422,7 +421,7 @@ jobs:
 
       - name: Save SukiSU-Nova APK Cache
         if: inputs.root_manager == 'SukiSU-Nova' && inputs.enable_ksu_susfs == true && env.SUKISU_CACHE_SAVE == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         continue-on-error: true
         with:
           path: manager_apk
@@ -659,7 +658,7 @@ jobs:
           ./scripts/fetch_manager.sh "$VARIANT" "$GH_TOKEN" "$UPSTREAM_HASH"
 
       - name: Upload final artifact (Kernel)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: out/final/
@@ -697,7 +696,7 @@ jobs:
 
       - name: Upload NoMount Module
         if: inputs.enable_nomount == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NoMount-KSU-Module
           path: nomount_extracted/
@@ -705,7 +704,7 @@ jobs:
 
       - name: Upload Manager APK
         if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.root_manager }}-Manager
           path: manager_apk/*.apk

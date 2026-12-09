@@ -6,14 +6,15 @@ on:
 
 jobs:
   update-database:
+    if: github.repository == 'shoey63/Kernel-Builder-GKI-Susfs' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    
+
     permissions:
-      contents: write 
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         
       - name: Run Database Update
         run: python3 scripts/maintain_kernel_db.py
