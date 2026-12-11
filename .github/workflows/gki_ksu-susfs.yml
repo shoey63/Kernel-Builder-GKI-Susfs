@@ -39,18 +39,16 @@ on:
         type: boolean
         default: true      
         
-      enable_net_opts:
-        description: "Inject Network Optimizations (BBR, CAKE, FastOpen, ECN)"
-        required: false
-        type: boolean
-        default: false
-
       enable_nomount:
-        description: "Inject nomount VFS module"
+        description: "Inject NoMount VFS module (Stable for Release, Canary for Latest CI)"
         required: false
-        type: boolean
-        default: false
-        
+        type: choice
+        default: "No"
+        options:
+          - "No"
+          - "Stable"
+          - "Canary"
+
       ota_url:
         description: "Full OTA ZIP URL (blank produces AK3 zip)"
         required: false
@@ -73,6 +71,13 @@ on:
         required: false
         type: string
         default: ''
+        
+      enable_net_opts:
+        description: "Inject Network Optimizations (BBR, CAKE, FastOpen, ECN)"
+        required: false
+        type: boolean
+        default: false
+        
 env:
   MANIFEST_URL: https://android.googlesource.com/kernel/manifest
   OTA_URL: ${{ inputs.ota_url }}
@@ -121,9 +126,6 @@ jobs:
 
           echo "=== Verified Memory Configuration ==="
           free -h
-
-      - name: Checkout Repository
-        uses: actions/checkout@v6
 
       - name: Resolve Manifest Branch from Database
         id: resolve_manifest
@@ -452,32 +454,64 @@ jobs:
         run: |
           bash ./scripts/fix_susfs_rejections.sh
 
-      - name: Configure Kconfigs and Fragments
+      - name: Configure Kconfigs
         env:
-          ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          ENABLE_NOMOUNT: ${{ inputs.enable_nomount != 'No' }}
           ENABLE_NET_OPTS: ${{ inputs.enable_net_opts }}
         run: |
           chmod +x scripts/configure_kconfigs.sh
           ./scripts/configure_kconfigs.sh
 
       - name: Inject User Source Files
-        if: inputs.enable_nomount == true || inputs.enable_net_opts == true
+        if: inputs.enable_nomount != 'No' || inputs.enable_net_opts == true
         env:
-          ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          NOMOUNT_MODE: ${{ inputs.enable_nomount }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "$ENABLE_NOMOUNT" = "true" ]; then
-            echo ">>> Fetching latest nomount source from master branch..."
+          if [ "$NOMOUNT_MODE" != "No" ]; then
             NOMOUNT_DIR="$(pwd)/tools/user_source/fs/nomount"
-            
-            # Fetch directly from the master branch
-            curl -sSL "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/src/nomount.c" -o "$NOMOUNT_DIR/nomount.c"
-            curl -sSL "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/src/nomount.h" -o "$NOMOUNT_DIR/nomount.h"
-          fi
+            mkdir -p "$NOMOUNT_DIR"
 
+            if [ "$NOMOUNT_MODE" = "Canary" ]; then
+              echo ">>> Resolving latest passing NoMount dev workflow run..."
+              RUN_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/maxsteeel/nomount/actions/workflows/build.yml/runs?branch=dev&status=success&per_page=1")
+
+              CANARY_RUN_ID=$(echo "$RUN_JSON" | jq -r '.workflow_runs[0].id // empty')
+              NOMOUNT_REF=$(echo "$RUN_JSON" | jq -r '.workflow_runs[0].head_sha // empty')
+
+              if [ -z "$CANARY_RUN_ID" ] || [ -z "$NOMOUNT_REF" ]; then
+                echo "[-] Failed to resolve a passing NoMount dev run."
+                exit 1
+              fi
+
+              echo "NOMOUNT_CANARY_RUN_ID=$CANARY_RUN_ID" >> "$GITHUB_ENV"
+              echo ">>> Fetching Canary nomount source at commit ${NOMOUNT_REF:0:7} (Run ID: $CANARY_RUN_ID)..."
+            else
+              NOMOUNT_REF="master"
+              echo ">>> Fetching Stable nomount source from master branch..."
+            fi
+
+            TMP_NM=$(mktemp -d)
+            if curl -fsSL "https://github.com/maxsteeel/nomount/archive/${NOMOUNT_REF}.tar.gz" \
+              | tar -xz --strip-components=3 -C "$TMP_NM" --wildcards '*/kernel/src/*' \
+              && [ -f "$TMP_NM/Makefile" ]; then
+              rm -rf "$NOMOUNT_DIR"
+              mv "$TMP_NM" "$NOMOUNT_DIR"
+              echo "  -> Updated fs/nomount from upstream (${NOMOUNT_REF:0:12})."
+            else
+              rm -rf "$TMP_NM"
+              if [ "$NOMOUNT_MODE" = "Canary" ]; then
+                echo "[-] Failed to fetch Canary NoMount source; aborting to avoid Stable/Canary mismatch."
+                exit 1
+              fi
+              echo "[!] Warning: Upstream fetch failed — falling back to bundled tools/user_source/fs/nomount."
+            fi
+          fi
+          
           echo ">>> Injecting user source files into common tree..."
           shopt -s dotglob nullglob
-          
-          # Only attempt to copy if there are actually files in the directory
+
           SRC_FILES=($(pwd)/tools/user_source/*)
           if [ ${#SRC_FILES[@]} -gt 0 ]; then
             cp -r "$(pwd)/tools/user_source/"* kernel_workspace/common/
@@ -485,7 +519,7 @@ jobs:
           else
             echo "  -> No files found in tools/user_source/ to inject."
           fi
-          
+
           echo ">>> Source injection phase complete."
         shell: bash
 
@@ -532,7 +566,7 @@ jobs:
 
       - name: Build common kernel Image
         env:
-          ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
+          ENABLE_NOMOUNT: ${{ inputs.enable_nomount != 'No' }}
           ENABLE_NET_OPTS: ${{ inputs.enable_net_opts }}
           ROOT_MANAGER: ${{ inputs.root_manager }}
         run: |
@@ -665,42 +699,68 @@ jobs:
           if-no-files-found: error
           
       - name: Fetch NoMount KernelSU Module
-        if: inputs.enable_nomount == true
+        if: inputs.enable_nomount != 'No'
         env:
+          NOMOUNT_MODE: ${{ inputs.enable_nomount }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo ">>> Fetching latest stable NoMount release module..."
           mkdir -p nomount_extracted
-          
-          # 1. Query GitHub API for the latest release
-          RELEASE_JSON=$(curl -s -H "Authorization: token $GH_TOKEN" \
-            "https://api.github.com/repos/maxsteeel/nomount/releases/latest")
-          
-          # 2. Extract the browser_download_url for the zip asset
-          DOWNLOAD_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
-          
-          if [ -n "$DOWNLOAD_URL" ] && [ "$DOWNLOAD_URL" != "null" ]; then
-            echo "  -> Found latest release artifact. Downloading from: $DOWNLOAD_URL"
-            curl -sL -o temp_module.zip "$DOWNLOAD_URL"
-            
-            echo "  -> Extracting module..."
+
+          if [ "$NOMOUNT_MODE" = "Canary" ]; then
+            echo ">>> Fetching Canary NoMount module from Run ID: ${NOMOUNT_CANARY_RUN_ID}..."
+            ARTIFACTS_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/maxsteeel/nomount/actions/runs/${NOMOUNT_CANARY_RUN_ID}/artifacts")
+
+            ARTIFACT_NAME=$(echo "$ARTIFACTS_JSON" | jq -r '.artifacts[] | select(.expired == false and (.name | startswith("NoMount-"))) | .name' | head -n 1)
+            DOWNLOAD_URL=$(echo "$ARTIFACTS_JSON" | jq -r '.artifacts[] | select(.expired == false and (.name | startswith("NoMount-"))) | .archive_download_url' | head -n 1)
+
+            if [ -z "$DOWNLOAD_URL" ] || [ "$DOWNLOAD_URL" = "null" ]; then
+              echo "[-] Failed to find a non-expired NoMount-* artifact in Run ID ${NOMOUNT_CANARY_RUN_ID}."
+              exit 1
+            fi
+
+            echo "  -> Downloading artifact: $ARTIFACT_NAME"
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o temp_artifact.zip "$DOWNLOAD_URL"
+            unzip -q temp_artifact.zip -d nomount_stage/
+            rm temp_artifact.zip
+
+            # GitHub Actions wraps zip files in an outer archive; unwrap if nested
+            INNER_ZIP=$(find nomount_stage -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$INNER_ZIP" ]; then
+              echo "  -> Unpacking nested module archive: $(basename "$INNER_ZIP")"
+              unzip -q "$INNER_ZIP" -d nomount_extracted/
+            else
+              cp -r nomount_stage/* nomount_extracted/
+            fi
+            rm -rf nomount_stage
+          else
+            echo ">>> Fetching latest Stable NoMount release module..."
+            RELEASE_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/maxsteeel/nomount/releases/latest")
+
+            DOWNLOAD_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
+
+            if [ -z "$DOWNLOAD_URL" ] || [ "$DOWNLOAD_URL" = "null" ]; then
+              echo "[-] Failed to find a valid zip artifact in the latest release."
+              exit 1
+            fi
+
+            echo "  -> Downloading release artifact: $DOWNLOAD_URL"
+            curl -fsSL -o temp_module.zip "$DOWNLOAD_URL"
             unzip -q temp_module.zip -d nomount_extracted/
             rm temp_module.zip
-            echo "  -> Success! Extracted contents:"
-            ls -la nomount_extracted/
-          else
-            echo "[-] Failed to find a valid zip artifact in the latest release."
-            exit 1
           fi
-        shell: bash
 
+          echo "  -> Success! Extracted contents:"
+          ls -la nomount_extracted/
+        shell: bash
+        
       - name: Upload NoMount Module
-        if: inputs.enable_nomount == true
+        if: inputs.enable_nomount != 'No'
         uses: actions/upload-artifact@v7
         with:
-          name: NoMount-KSU-Module
+          name: NoMount-${{ inputs.enable_nomount }}-KSU-Module
           path: nomount_extracted/
-          if-no-files-found: warn
 
       - name: Upload Manager APK
         if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true
