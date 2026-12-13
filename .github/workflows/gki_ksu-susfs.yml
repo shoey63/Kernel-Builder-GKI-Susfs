@@ -507,8 +507,14 @@ jobs:
               fi
               echo "[!] Warning: Upstream fetch failed — falling back to bundled tools/user_source/fs/nomount."
             fi
+
+            # Guard built-in GKI (-Werror) against LKM-only (#ifdef MODULE) unused statics
+            if [ -f "$NOMOUNT_DIR/Makefile" ] && ! grep -q -- '-Wno-unused-variable' "$NOMOUNT_DIR/Makefile"; then
+              echo 'ccflags-y += -Wno-unused-variable -Wno-unused-function' >> "$NOMOUNT_DIR/Makefile"
+              echo "  -> Appended -Wno-unused-variable/-Wno-unused-function guard to fs/nomount/Makefile."
+            fi
           fi
-          
+
           echo ">>> Injecting user source files into common tree..."
           shopt -s dotglob nullglob
 
