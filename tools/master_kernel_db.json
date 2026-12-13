@@ -1164,6 +1164,11 @@
       "kernel": "5.10.275",
       "date": "lts",
       "android_version": "android12"
+    },
+    {
+      "kernel": "5.10.276",
+      "date": "lts",
+      "android_version": "android12"
     }
   ],
   "5.15": [
@@ -2044,22 +2049,22 @@
     },
     {
       "kernel": "5.15.220",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android13"
     },
     {
       "kernel": "5.15.221",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android13"
     },
     {
       "kernel": "5.15.222",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android13"
     },
     {
       "kernel": "5.15.223",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android13"
     },
     {
@@ -2074,6 +2079,11 @@
     },
     {
       "kernel": "5.15.226",
+      "date": "lts",
+      "android_version": "android13"
+    },
+    {
+      "kernel": "5.15.227",
       "date": "lts",
       "android_version": "android13"
     }
@@ -2831,32 +2841,32 @@
     },
     {
       "kernel": "6.1.177",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
       "kernel": "6.1.178",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
       "kernel": "6.1.179",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
       "kernel": "6.1.180",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
       "kernel": "6.1.181",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
       "kernel": "6.1.182",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android14"
     },
     {
@@ -2911,6 +2921,11 @@
     },
     {
       "kernel": "6.1.193",
+      "date": "lts",
+      "android_version": "android14"
+    },
+    {
+      "kernel": "6.1.194",
       "date": "lts",
       "android_version": "android14"
     }
@@ -3565,6 +3580,11 @@
       "kernel": "6.6.163",
       "date": "lts",
       "android_version": "android15"
+    },
+    {
+      "kernel": "6.6.164",
+      "date": "lts",
+      "android_version": "android15"
     }
   ],
   "6.12": [
@@ -3925,12 +3945,12 @@
     },
     {
       "kernel": "6.12.96",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android16"
     },
     {
       "kernel": "6.12.97",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android16"
     },
     {
@@ -4040,6 +4060,11 @@
     },
     {
       "kernel": "6.12.119",
+      "date": "lts",
+      "android_version": "android16"
+    },
+    {
+      "kernel": "6.12.121",
       "date": "lts",
       "android_version": "android16"
     }
@@ -4152,7 +4177,7 @@
     },
     {
       "kernel": "6.18.39",
-      "date": "lts",
+      "date": "2026-12",
       "android_version": "android17"
     },
     {
@@ -4284,6 +4309,12 @@
       "kernel": "6.18.65",
       "date": "lts",
       "android_version": "android17"
+    },
+    {
+      "kernel": "6.18.67",
+      "date": "lts",
+      "android_version": "android17"
     }
-  ]
+  ],
+  "7.3": []
 }
