@@ -237,7 +237,7 @@ jobs:
             echo ">>> Routing ${{ inputs.root_manager }} to Automated Dynamic Transplant..."
             echo "USE_DYNAMIC_TRANSPLANT=true" >> $GITHUB_ENV
             if [ "${{ inputs.root_manager }}" == "SukiSU-Nova" ]; then
-              echo "KSU_VARIANT_REPO_URL=https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" >> $GITHUB_ENV
+              echo "KSU_VARIANT_REPO_URL=https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git" >> $GITHUB_ENV
             else
               echo "KSU_VARIANT_REPO_URL=https://github.com/$U_REPO.git" >> $GITHUB_ENV
             fi
@@ -343,13 +343,13 @@ jobs:
           if [ "${ROOT_MANAGER}" = "SukiSU-Nova" ]; then
               echo ">>> SukiSU-Nova: Resolving bleeding-edge main commit from Forgejo (fork fallback if fails)..."
               SHA=$(curl -4 --http1.1 -sL --connect-timeout 10 --max-time 20 \
-                "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci" 2>/dev/null \
+                "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci" 2>/dev/null \
                 | jq -r '.target_commitish // empty' 2>/dev/null || true)
               SOURCE="Forgejo manager-ci release"
 
               if ! [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
                   SHA=$(timeout 30 git -c http.version=HTTP/1.1 ls-remote \
-                    "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null \
+                    "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git" "refs/heads/$TARGET_BRANCH" 2>/dev/null \
                     | awk '{print $1}' || true)
                   SOURCE="Forgejo git ls-remote"
               fi
@@ -595,7 +595,7 @@ jobs:
           echo "::group::Compiling kptools from source (Forgejo primary, GitHub fallback)"
           rm -rf kp_src
           if ! timeout 45 git -c http.version=HTTP/1.1 clone --depth 1 \
-              https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch.git kp_src; then
+              https://git.nya.shirkneko.top:20003/shirkneko/SukiSU_KernelPatch_patch.git kp_src; then
               echo "  [!] Forgejo clone failed/timed out; falling back to GitHub mirror..."
               rm -rf kp_src
               git clone --depth 1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git kp_src

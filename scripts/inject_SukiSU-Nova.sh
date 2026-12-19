@@ -4,7 +4,7 @@
 
 echo ">>> Executing Integration Module for SukiSU-Nova..."
 
-FORGEJO_GIT_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+FORGEJO_GIT_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
 FORK_GIT_URL="https://github.com/shoey63/SukiSU-Nova.git"
 GITHUB_GIT_URL="https://github.com/${UPSTREAM_REPO}.git"
 

@@ -160,7 +160,7 @@ if [ "$VARIANT" == "SukiSU-Nova" ]; then
             echo "  [!] [Attempt ${attempt}/2] Codeberg API returned HTTP ${CB_CODE}; resolving filename from Forgejo title..."
             if [ -z "$FORGEJO_JSON" ]; then
                 FORGEJO_JSON=$(curl -4 --http1.1 -sL --connect-timeout 10 --max-time 20 \
-                    "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
+                    "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/releases" 2>/dev/null || true)
             fi
             FJ_TITLE=$(echo "$FORGEJO_JSON" | jq -r '.[] | select(.tag_name == "manager-ci") | .name // empty' 2>/dev/null | head -n 1 || true)
             FJ_CODE=$(echo "$FJ_TITLE" | sed -nE 's/.*\(([0-9]+)\).*/\1/p')
