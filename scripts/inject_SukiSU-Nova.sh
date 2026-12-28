@@ -286,10 +286,10 @@ fi
 # Fix #5: Preserve DWARF debug info on Linux 6.12+ (required by CONFIG_GENDWARFKSYMS)
 echo ">>> Auditing DWARF debug-flag stripping for BASE_VER: ${BASE_VER}..."
 CFLAGS_MK="kernel/kbuild-config/cflags.mk"
-if [ "${BASE_VER}" = "6.12" ] && [ -f "$CFLAGS_MK" ] && grep -qE -- '(-g0|CFLAGS_REMOVE.*-g)' "$CFLAGS_MK"; then
-    sed -i -E 's/[[:space:]]-g0\b//g; /^CFLAGS_REMOVE.*-g/s/^/# bypassed on 6.12 (gendwarfksyms): /' "$CFLAGS_MK"
-    echo "  [+] APPLIED Fix #5: Preserved DWARF debug flags in ${CFLAGS_MK} for gendwarfksyms on BASE_VER 6.12."
-elif [ "${BASE_VER}" = "6.12" ]; then
+if [[ "${BASE_VER}" == "6.12" || "${BASE_VER}" == "6.18" ]] && [ -f "$CFLAGS_MK" ] && grep -qE -- '(-g0|CFLAGS_REMOVE.*-g|-std=gnu(17|23|2y))' "$CFLAGS_MK"; then
+    sed -i -E 's/[[:space:]]-g0\b//g; /^CFLAGS_REMOVE.*-g/s/^/# bypassed on 6.12+ (gendwarfksyms): /; /-std=gnu(17|23|2y)/s/^/# bypassed on 6.12+ (BTF dedup): /' "$CFLAGS_MK"
+    echo "  [+] APPLIED Fix #5: Preserved DWARF debug flags & pinned -std=gnu11 in ${CFLAGS_MK} for BASE_VER ${BASE_VER}."
+elif [[ "${BASE_VER}" == "6.12" || "${BASE_VER}" == "6.18" ]]; then
     echo "  [i] SKIPPED Fix #5: No DWARF stripping found in ${CFLAGS_MK} (already fixed upstream)."
 else
     echo "  [i] SKIPPED Fix #5: BASE_VER ${BASE_VER} does not require gendwarfksyms DWARF preservation."

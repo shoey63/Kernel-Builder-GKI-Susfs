@@ -8,26 +8,41 @@ cd kernel_workspace
 
 echo ">>> Cloning susfs4ksu..."
 
-# 1. Attempt to clone the primary target (usually has the -dev suffix)
+FALLBACK_REF="${SUSFS_NEXT_REF%-dev}"
+COMMUNITY_618_URL="https://github.com/LingLuo17/susfs4ksu.git"
+
+# 1. Primary: target ref on configured upstream/fork (usually -dev)
+rm -rf susfs4ksu
 if ! git clone --depth=1 -b "${SUSFS_NEXT_REF}" "${SUSFS_NEXT_URL}" susfs4ksu; then
-    echo "[-] Branch '${SUSFS_NEXT_REF}' not found. Attempting fallback..."
-    
-    # 2. Strip the '-dev' suffix from the string
-    FALLBACK_REF="${SUSFS_NEXT_REF%-dev}"
-    
-    # 3. Ensure we aren't just retrying the exact same string
-    if [ "${SUSFS_NEXT_REF}" = "${FALLBACK_REF}" ]; then
-        echo "[-] Error: Clone failed and no '-dev' suffix to fallback from. Exiting." >&2
-        exit 1
+    echo "[-] Branch '${SUSFS_NEXT_REF}' not found on ${SUSFS_NEXT_URL}. Attempting fallback..."
+    rm -rf susfs4ksu
+
+    CLONED=false
+
+    # 2. Secondary: strip -dev suffix on the same repo
+    if [ "${SUSFS_NEXT_REF}" != "${FALLBACK_REF}" ]; then
+        echo ">>> Trying fallback branch: '${FALLBACK_REF}' on ${SUSFS_NEXT_URL}..."
+        if git clone --depth=1 -b "${FALLBACK_REF}" "${SUSFS_NEXT_URL}" susfs4ksu; then
+            CLONED=true
+        else
+            rm -rf susfs4ksu
+        fi
     fi
 
-    echo ">>> Trying fallback branch: '${FALLBACK_REF}'..."
-    
-    # 4. Clone the fallback. If this fails, the script will die here.
-    git clone --depth=1 -b "${FALLBACK_REF}" "${SUSFS_NEXT_URL}" susfs4ksu || {
-        echo "[-] Error: Fallback branch '${FALLBACK_REF}' also failed. Exiting." >&2
+    # 3. Tertiary: community Android 17 / 6.18 port until official upstream adds 6.18
+    if [ "$CLONED" != "true" ] && [ "${FALLBACK_REF}" = "gki-android17-6.18" ]; then
+        echo ">>> Official 6.18 branch unavailable. Trying community port (${COMMUNITY_618_URL} @ ${FALLBACK_REF})..."
+        if git clone --depth=1 -b "${FALLBACK_REF}" "${COMMUNITY_618_URL}" susfs4ksu; then
+            CLONED=true
+        else
+            rm -rf susfs4ksu
+        fi
+    fi
+
+    if [ "$CLONED" != "true" ]; then
+        echo "[-] Error: All susfs4ksu clone attempts failed for '${SUSFS_NEXT_REF}'. Exiting." >&2
         exit 1
-    }
+    fi
 fi
 
 COMMON_PATCH_SRC="$(find susfs4ksu/kernel_patches -maxdepth 1 -type f -name '50_add_susfs_in_*.patch' | head -n1)"

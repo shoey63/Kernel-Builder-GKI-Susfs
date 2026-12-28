@@ -34,7 +34,7 @@ cd common
                 sed -i '/name = "kernel_aarch64",/a \    kmi_symbol_list_strict_mode = False,\n    trim_nonlisted_kmi = False,' BUILD.bazel
             fi
             ;;
-        6.1|6.6|6.12)
+        6.1|6.6|6.12|6.18)
             echo ">>> Disabling strict ABI mode in BUILD.bazel for $BASE_VER..."
             sed -i -E 's/(["\x27]?kmi_symbol_list_strict_mode["\x27]?[[:space:]]*[:=][[:space:]]*)True/\1False/g' BUILD.bazel 2>/dev/null || true
             ;;

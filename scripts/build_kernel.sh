@@ -19,7 +19,7 @@ echo ">>> Target Release Suffix : -g${OFFICIAL_HASH}"
 echo ">>> Hard-stamping release suffix and timestamp into Kleaf & Kbuild scripts (BASE_VER=${BASE_VER})..."
 
 # 1. Release Suffix (-g<hash>-ab<id>): Branch by BASE_VER to prevent double-stamping
-if [ "$BASE_VER" = "6.6" ] || [ "$BASE_VER" = "6.12" ]; then
+if [ "$BASE_VER" = "6.6" ] || [ "$BASE_VER" = "6.12" ] || [ "$BASE_VER" = "6.18" ]; then
     if [ -f "build/kernel/kleaf/impl/stamp.bzl" ]; then
         sed -i "s/stable_scmversion_cmd = _get_status_at_path.*/stable_scmversion_cmd = \"echo -g${OFFICIAL_HASH}\"/g" build/kernel/kleaf/impl/stamp.bzl
         sed -i "s/-maybe-dirty//g" build/kernel/kleaf/impl/stamp.bzl
